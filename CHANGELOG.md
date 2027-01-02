@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.22.0] - 2027-01-02
+
+### Added
+
+- `InsertIfAbsent` reports whether a PostgreSQL or SQLite insert won a conflict, including partial unique indexes.
+- `DB.DryRun` rolls back on success and preserves callback and rollback errors.
+- `DB.SamePool`, `Tx.SameTransaction` and `DB.LookupHook` support transaction routing and hook discovery across handle views.
+
+### Changed
+
+- Queries derived with `Limit` and `Offset` reuse the template render cache and bind each page independently.
+- Single-row and uniqueness probes reserve only the rows they can scan.
+
+### Fixed
+
+- Transactions and savepoints clean up when a callback or hook exits through `runtime.Goexit`.
+
 ## [0.21.0] - 2026-09-22
 
 ### Added
@@ -278,7 +295,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Initial release.
 
-[Unreleased]: https://github.com/go-rio/rio/compare/v0.21.0...HEAD
+[Unreleased]: https://github.com/go-rio/rio/compare/v0.22.0...HEAD
+[0.22.0]: https://github.com/go-rio/rio/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/go-rio/rio/compare/v0.20.2...v0.21.0
 [0.20.2]: https://github.com/go-rio/rio/compare/v0.20.1...v0.20.2
 [0.20.1]: https://github.com/go-rio/rio/compare/v0.20.0...v0.20.1

@@ -439,3 +439,28 @@ func TestRawSub(t *testing.T) {
 		t.Fatalf("empty head: %v", err)
 	}
 }
+
+func TestRawReturning(t *testing.T) {
+	f := newFakeDB()
+	h := new(afterHook)
+	db := f.openWith(Postgres, WithQueryHook(h))
+	q := Raw[int64]("UPDATE jobs SET status = ? WHERE id = ? RETURNING id").Must()
+	f.queueRows([]string{"id"}, []driver.Value{int64(42)})
+	id, err := q.Value(t.Context(), db, "done", 42)
+	if err != nil || id != 42 {
+		t.Fatalf("id %d: %v", id, err)
+	}
+	f.queueRows([]string{"id"})
+	if _, err := q.Value(t.Context(), db, "done", 43); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("miss: %v", err)
+	}
+	for i, ev := range h.events {
+		if ev.Op != "raw" || ev.Err != nil || ev.RowsReturned != int64(1-i) || ev.RowsAffected != -1 ||
+			ev.Query != "UPDATE jobs SET status = $1 WHERE id = $2 RETURNING id" {
+			t.Fatalf("event %d: %+v", i, ev)
+		}
+	}
+	if len(h.events) != 2 {
+		t.Fatalf("got %d events", len(h.events))
+	}
+}

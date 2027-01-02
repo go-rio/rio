@@ -98,7 +98,7 @@ Three mechanisms cover structure, rendering, and preparation:
      DBs, transactions, dialects, and namers. Stable scalar shapes reuse a
      cached render; slices, subqueries, and cursors bypass it. Cache entries
      key handles weakly and die with the grammar.
-   - Limit/Offset bind as parameters, so one cached shape serves every page.
+   - Limit/Offset retain the cache on derivation. Clause presence keys the shape, with fresh values bound per page.
    - `Query.Find` is the keyed variant of `First`: the primary-key predicate
      renders first and binds the leading arguments, so `Must` caches it.
 3. **`rio.WithStmtCache()`** caches `*sql.Stmt` per SQL text on the `*rio.DB`
@@ -204,6 +204,8 @@ relations across composite keys are unsupported.
 
 | Operation | Behavior |
 |---|---|
+| `DB.DryRun` | Always rolls back, preserving both callback and rollback errors |
+| `InsertIfAbsent` | Reports insert vs conflict without a second query on PostgreSQL and SQLite |
 | `First/Find/Sole` miss | `rio.ErrNotFound`, which wraps `sql.ErrNoRows` — both `errors.Is` checks work; never logged |
 | `All` miss | empty slice, `nil` error |
 | `Sole` with 2+ rows | `rio.ErrMultipleRows` |

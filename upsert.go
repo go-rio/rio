@@ -30,7 +30,10 @@ func OnConflictWhere(pred string) UpsertOption {
 // DoUpdate selects columns to overwrite on conflict. Without columns it uses
 // every eligible column; explicit columns are deduplicated in model order.
 func DoUpdate(cols ...string) UpsertOption {
-	return func(s *upsertSpec) { s.update = append(s.update, cols...) }
+	return func(s *upsertSpec) {
+		s.updateRequested = true
+		s.update = append(s.update, cols...)
+	}
 }
 
 // DoUpdateSet assigns columns on conflict: an Expression renders verbatim with
@@ -39,6 +42,7 @@ func DoUpdate(cols ...string) UpsertOption {
 // readonly, and DoUpdate columns are rejected.
 func DoUpdateSet(set Set) UpsertOption {
 	return func(s *upsertSpec) {
+		s.updateRequested = true
 		if s.sets == nil {
 			s.sets = make(Set, len(set))
 		}
@@ -52,7 +56,10 @@ func DoUpdateSet(set Set) UpsertOption {
 // holds (the incoming row is "excluded"); a rejected update returns
 // ErrStaleObject from Upsert. MySQL rejects it.
 func DoUpdateWhere(expr string, args ...any) UpsertOption {
-	return func(s *upsertSpec) { s.where = cond{expr: expr, args: copyArgs(args)} }
+	return func(s *upsertSpec) {
+		s.updateRequested = true
+		s.where = cond{expr: expr, args: copyArgs(args)}
+	}
 }
 
 // DoNothing turns conflicts into no-ops without suppressing unrelated errors.
@@ -68,17 +75,18 @@ func KeepTrashed() UpsertOption {
 
 // upsertSpec is the normalized option set of one upsert call.
 type upsertSpec struct {
-	conflict      []string
-	conflictWhere string // OnConflictWhere: the partial index predicate
-	update        []string
-	sets          Set      // DoUpdateSet assignments
-	setKeys       []string // sets in canonical order, after normalize
-	where         cond     // DoUpdateWhere: the conflict update's predicate
-	doNothing     bool
-	keepTrashed   bool
-	noStamps      bool // the handle's WithoutStamps
-	conflictBuf   [1]string
-	updateBuf     [1]string
+	conflict        []string
+	conflictWhere   string // OnConflictWhere: the partial index predicate
+	update          []string
+	sets            Set      // DoUpdateSet assignments
+	setKeys         []string // sets in canonical order, after normalize
+	where           cond     // DoUpdateWhere: the conflict update's predicate
+	doNothing       bool
+	updateRequested bool
+	keepTrashed     bool
+	noStamps        bool // the handle's WithoutStamps
+	conflictBuf     [1]string
+	updateBuf       [1]string
 }
 
 func (s *upsertSpec) init() {
@@ -198,10 +206,35 @@ func upsertSpecKey(spec *upsertSpec, update []*field) upsertCacheKey {
 // Timestamp and version initialization occurs before execution, so a failed
 // call may still modify the struct.
 func Upsert[T any](ctx context.Context, db Queryer, row *T, opts ...UpsertOption) error {
+	return upsert(ctx, db, row, nil, opts)
+}
+
+// InsertIfAbsent inserts row and reports whether it was inserted. A conflict
+// leaves the existing row untouched and returns false, nil. OnConflict and
+// OnConflictWhere select the unique index. Update options are rejected.
+// Only PostgreSQL and SQLite distinguish the two outcomes reliably.
+func InsertIfAbsent[T any](ctx context.Context, db Queryer, row *T, opts ...UpsertOption) (bool, error) {
+	var inserted bool
+	err := upsert(ctx, db, row, &inserted, opts)
+	return inserted, err
+}
+
+func upsert[T any](ctx context.Context, db Queryer, row *T, inserted *bool, opts []UpsertOption) error {
 	var spec upsertSpec
 	spec.init()
 	for _, opt := range opts {
 		opt(&spec)
+	}
+	op := "Upsert"
+	if inserted != nil {
+		op = "InsertIfAbsent"
+		if !db.gram().d.caps().conflictTarget {
+			return unsupportedf("rio: InsertIfAbsent is not supported on %s", db.gram().d.name())
+		}
+		if spec.updateRequested {
+			return errors.New("rio: InsertIfAbsent does not accept conflict updates")
+		}
+		spec.doNothing = true
 	}
 	spec.normalize()
 	p, err := planOf[T]()
@@ -210,11 +243,11 @@ func Upsert[T any](ctx context.Context, db Queryer, row *T, opts ...UpsertOption
 	}
 	g := db.gram()
 	d := g.d
-	if err := checkUpsertSpec(d, "Upsert", &spec); err != nil {
+	if err := checkUpsertSpec(d, op, &spec); err != nil {
 		return err
 	}
 
-	rv, err := rowValue("Upsert", row)
+	rv, err := rowValue(op, row)
 	if err != nil {
 		return err
 	}
@@ -322,6 +355,14 @@ func Upsert[T any](ctx context.Context, db Queryer, row *T, opts ...UpsertOption
 			}
 			scanned, err := scanBackColsIfRow(rows, back, unsafe.Pointer(row))
 			finishQuery(finish, err, oneIf(scanned))
+			if inserted != nil && err == nil {
+				*inserted = scanned
+			}
+			return err
+		}
+		if inserted != nil {
+			n, err := runAffected(ctx, db, "upsert", p.structName, sqlText, args)
+			*inserted = err == nil && n > 0
 			return err
 		}
 		_, err = run(

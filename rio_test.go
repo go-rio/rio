@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -1050,5 +1051,114 @@ func TestQueryConcurrentDerivation(t *testing.T) {
 	}
 	if len(base.s.wheres) != 1 {
 		t.Fatal("base mutated under concurrency")
+	}
+}
+
+func TestTransactionGoexit(t *testing.T) {
+	for _, stage := range []string{"callback", "savepoint", "commit", "rollback", "dry run"} {
+		t.Run(stage, func(t *testing.T) {
+			f := newFakeNative()
+			hook := beforeHook(func(ctx context.Context, ev *QueryEvent) context.Context {
+				if stage == ev.Op && (stage == "commit" || stage == "rollback") {
+					runtime.Goexit()
+				}
+				return ctx
+			})
+			db := f.openWith(Postgres, WithQueryHook(hook))
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				ctx := t.Context()
+				run := db.Tx
+				if stage == "dry run" {
+					run = db.DryRun
+				}
+				_ = run(ctx, func(tx *Tx) error {
+					switch stage {
+					case "commit":
+						return nil
+					case "rollback":
+						return errors.New("abort")
+					case "savepoint":
+						return tx.Tx(ctx, func(*Tx) error { runtime.Goexit(); return nil })
+					}
+					runtime.Goexit()
+					return nil
+				})
+			}()
+			<-done
+			want := "BEGIN|ROLLBACK"
+			if stage == "savepoint" {
+				want = "BEGIN|SAVEPOINT rio_sp_1|ROLLBACK TO SAVEPOINT rio_sp_1|ROLLBACK"
+			}
+			if got := strings.Join(f.logged(), "|"); got != want {
+				t.Fatalf("got %s, want %s", got, want)
+			}
+		})
+	}
+}
+
+func TestDryRunRollback(t *testing.T) {
+	work, rollback := errors.New("work"), errors.New("rollback")
+	for _, tc := range []struct {
+		name               string
+		fnErr, rollbackErr error
+	}{
+		{"success", nil, nil},
+		{"work failed", work, nil},
+		{"rollback failed", nil, rollback},
+		{"both failed", work, rollback},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeNative()
+			f.rollbackErr = tc.rollbackErr
+			err := f.open().DryRun(t.Context(), func(*Tx) error { return tc.fnErr })
+			if errors.Is(err, work) != (tc.fnErr != nil) || errors.Is(err, rollback) != (tc.rollbackErr != nil) ||
+				(err == nil) != (tc.fnErr == nil && tc.rollbackErr == nil) {
+				t.Fatalf("dry run: %v", err)
+			}
+			if len(f.loggedContaining("COMMIT")) != 0 || tc.rollbackErr == nil && len(f.loggedContaining("ROLLBACK")) != 1 {
+				t.Fatalf("control statements %v", f.logged())
+			}
+		})
+	}
+}
+
+func TestHandleIdentityAndHookLookup(t *testing.T) {
+	h := new(afterHook)
+	db := newFakeNative().openWith(Postgres, WithQueryHook(h), WithQueryHook(new(afterHook)))
+	view := db.WithoutStamps().At(testNow)
+	if !view.SamePool(db) || db.SamePool(newFakeNative().open()) || db.SamePool(nil) {
+		t.Fatal("pool identity")
+	}
+	if got, ok := view.LookupHook[*afterHook](); !ok || got != h {
+		t.Fatal("first hook not found")
+	}
+	if _, ok := view.LookupHook[beforeHook](); ok {
+		t.Fatal("unexpected hook")
+	}
+	if err := db.Tx(t.Context(), func(tx *Tx) error {
+		return tx.Tx(t.Context(), func(sp *Tx) error {
+			if !tx.SameTransaction(sp.WithoutStamps().At(testNow)) || sp.SameTransaction(nil) {
+				return errors.New("transaction identity")
+			}
+			return db.Tx(t.Context(), func(other *Tx) error {
+				if other.SameTransaction(sp) {
+					return errors.New("distinct transactions matched")
+				}
+				return nil
+			})
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pool := newFakeNative()
+	open := func(handle any) *DB { return NewNative(NativeConfig{DB: pool, Handle: handle}, Postgres) }
+	if !open(pool).SamePool(open(pool)) || open([]int{1}).SamePool(open([]int{1})) {
+		t.Fatal("native pool identity")
+	}
+	a := newFakeDB().open()
+	if !a.SamePool(New(a.Unwrap(), Postgres)) {
+		t.Fatal("shared sql.DB")
 	}
 }

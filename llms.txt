@@ -52,6 +52,9 @@ func main() {
 
 ## Key Concepts
 
+- `DB.DryRun` runs the callback and rolls back. `DB.SamePool` and `Tx.SameTransaction` recognize handle views. `DB.LookupHook[H]()` finds an installed hook.
+- `InsertIfAbsent` reports whether an insert won on PostgreSQL or SQLite. `Raw` also accepts complete DML with `RETURNING`.
+
 - **Query values**: `rio.From[T]()` starts an immutable builder; every builder method returns a derived value, so a query can be a package variable reused concurrently. `Validate` checks it without a database; `Must` panics on error and enables a per-handle render cache.
 - **Queryer**: `*rio.DB` (from `rio.New` or a driver module's `Open`) and `*rio.Tx` (from `db.Tx`) both satisfy it; the same code runs inside or outside a transaction. `Tx` on a `*Tx` opens a savepoint.
 - **Placeholders**: always `?`, rebound per dialect. A slice argument expands inside `IN (?)`, a slice of slices to tuples (`(a, b) IN (?)`, `VALUES ?`); `Query.Sub(column)` splices a one-column subquery as an argument; `??` is a literal `?` where the rendered SQL can carry one. `Where`/`Having` fragments are either fully inline (`Where("age >= ?", 18)`) or fully deferred (`Where("age >= ?")`, filled by terminal arguments in SQL order).

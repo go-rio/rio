@@ -173,3 +173,50 @@ func TestUpsertAllBindsWhereArgsAfterRows(t *testing.T) {
 		t.Fatalf("sql:\n got: %s %v\nwant: %s", got.sql, got.args, want)
 	}
 }
+
+func TestInsertIfAbsent(t *testing.T) {
+	for _, d := range []Dialect{Postgres, SQLite} {
+		t.Run(d.name(), func(t *testing.T) {
+			f := newFakeDB()
+			db := f.open(d)
+			for _, id := range []int64{0, 23} {
+				for _, fresh := range []bool{true, false} {
+					row := Org{ID: id, Name: "example"}
+					switch {
+					case id == 0 && fresh:
+						f.queueRows([]string{"id"}, []driver.Value{int64(42)})
+					case id == 0:
+						f.queueRows([]string{"id"})
+					case fresh:
+						f.queueExec(0, 1)
+					default:
+						f.queueExec(0, 0)
+					}
+					inserted, err := InsertIfAbsent(t.Context(), db, &row, OnConflict("name"), OnConflictWhere("name <> ''"))
+					if err != nil || inserted != fresh || id == 0 && fresh && row.ID != 42 || !fresh && row.ID != id {
+						t.Fatalf("id %d fresh %v: %v %+v %v", id, fresh, inserted, row, err)
+					}
+				}
+			}
+			if n := len(f.loggedContaining("WHERE name <> '' DO NOTHING")); n != 4 {
+				t.Fatalf("partial conflicts: %v", f.logged())
+			}
+			for _, opt := range []UpsertOption{DoUpdate(), DoUpdateSet(Set{}), DoUpdateWhere("true")} {
+				if _, err := InsertIfAbsent(t.Context(), db, &Org{}, opt); err == nil {
+					t.Fatal("accepted update option")
+				}
+			}
+			fail := errors.New("affected rows")
+			f.queueExecAffectedErr(fail)
+			if ok, err := InsertIfAbsent(t.Context(), db, &Org{ID: 1}); ok || !errors.Is(err, fail) {
+				t.Fatalf("result %v %v", ok, err)
+			}
+		})
+	}
+	for _, d := range []Dialect{MySQL, ClickHouse} {
+		f := newFakeDB()
+		if ok, err := InsertIfAbsent(t.Context(), f.open(d), &Org{}); ok || err == nil || len(f.logged()) != 0 {
+			t.Fatalf("unsupported %s: %v %v", d.name(), ok, err)
+		}
+	}
+}

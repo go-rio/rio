@@ -371,3 +371,14 @@ func ExampleRawQuery_Sub() {
 	}
 	fmt.Println(len(users))
 }
+
+func ExampleInsertIfAbsent() {
+	u := User{Email: "alice@example.com"}
+	inserted, err := rio.InsertIfAbsent(context.Background(), db, &u, rio.OnConflict("email"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	if inserted {
+		fmt.Println("created", u.ID)
+	}
+}

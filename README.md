@@ -106,11 +106,11 @@ table, and what rio deliberately leaves out.
 | Query execution | `All`, `First`, `Sole`, `Find`, `Rows`, `Chunk`, `Count`, `Exists`, `Pluck[V]`, `Sum/Min/Max/Avg[V]`, `SQL` |
 | Cursor pagination | `OrderKeys`, `After`, `Before`, `CursorAt`, `Cursor.String`, `ParseCursor`, on `Query` and `Raw` |
 | Direct lookup and SQL | `Find[T]`, `Raw[T]` (`Where`, `WhereAll`, `GroupBy`, `Having`, `OrderBy`, `OrderKeys`, `After`, `Before`, `Limit`, `Offset`, `Must`, `All`, `First`, `Sole`, `Value`, `Rows`, `Chunk`, `Count`, `Exists`, `CursorAt`, `SQL`), `Exec`, `Query.Sub` |
-| Entity writes | `Insert`, `Update`, `Delete`, `ForceDelete`, `Restore`, `Upsert` (`OnConflict`, `OnConflictWhere`, `DoUpdate`, `DoUpdateSet`, `DoUpdateWhere`, `DoNothing`, `KeepTrashed`), `FirstOrCreate`, `CreateOrFirst` |
+| Entity writes | `Insert`, `InsertIfAbsent`, `Update`, `Delete`, `ForceDelete`, `Restore`, `Upsert` (`OnConflict`, `OnConflictWhere`, `DoUpdate`, `DoUpdateSet`, `DoUpdateWhere`, `DoNothing`, `KeepTrashed`), `FirstOrCreate`, `CreateOrFirst` |
 | Batch and set writes | `InsertAll`, `UpsertAll`, `UpdateAll`, `UpdateAllReturning`, `DeleteAll`, `DeleteAllReturning`, `ForceDeleteAll`, `RestoreAll` |
 | Relations | `With`, `WithCount`, `WhereHas`, `WhereHasNot`, `Attach`, `Detach`, `SyncRelation`, `ClearRelation` |
 | Validation and reuse | `Query.Validate`, `Query.Must`, `WithStmtCache`, `WithoutStmtCache` |
-| Handles and options | `New`, `NewNative`, `DB.Tx`, `DB.TxWith`, `Tx.Tx`, `DB.At`, `DB.WithoutStamps`, `WithQueryHook`, `WithoutArgs`, `WithClock`, `WithErrorTranslator`, `WithTableNamer`, `WithDriverHandle`, `DB.DescribeModel`, `DB.Dialect`, `WriteColumns` |
+| Handles and options | `DB.DryRun`, `DB.SamePool`, `Tx.SameTransaction`, `DB.LookupHook`, `New`, `NewNative`, `DB.Tx`, `DB.TxWith`, `Tx.Tx`, `DB.At`, `DB.WithoutStamps`, `WithQueryHook`, `WithoutArgs`, `WithClock`, `WithErrorTranslator`, `WithTableNamer`, `WithDriverHandle`, `DB.DescribeModel`, `DB.Dialect`, `WriteColumns` |
 
 ### Queries
 
@@ -181,7 +181,31 @@ several queries and raw heads; `Expr()` and `Args()` read a condition back.
 against another table with the same model, for reads, `Pluck`, aggregates,
 and the set-based writes; entity writes keep the model's table.
 
+Queries derived from a `Must()` template by `Limit` or `Offset` keep the render
+cache. The four clause combinations have distinct entries. Each invocation
+binds its own page values, including zero.
+
+### Conflict-safe inserts
+
+On PostgreSQL and SQLite, `inserted, err := rio.InsertIfAbsent(ctx, db, &row, rio.OnConflict("email"))`
+returns false and nil on conflict, even with a caller-supplied primary key.
+`OnConflictWhere` selects a partial index. Generated fields are backfilled on
+insert. Conflict updates are rejected. MySQL and ClickHouse return an error
+matching `errors.ErrUnsupported`.
+
 ### Raw queries
+
+A complete DML statement with `RETURNING` can also be passed to `Raw`.
+Use `All` for multiple rows, `First` for the first, or `Sole` / `Value`
+for exactly one. An empty result yields `ErrNotFound` on the single-row
+methods. A scan error does not undo an executed write. Use a transaction
+when validation must precede commit. Hooks see `Op="raw"` and
+`RowsReturned`. Do not append pagination or call `Count` or `Exists` on DML.
+
+```go
+id, err := rio.Raw[int64]("UPDATE jobs SET status = ? WHERE id = ? RETURNING id").
+    Value(ctx, db, "done", jobID)
+```
 
 `Raw[T]` takes a hand-written SELECT head and appends the rest: `Where`,
 `GroupBy`, `Having`, `OrderBy`, and bound `Limit`/`Offset`. The head is
@@ -312,6 +336,16 @@ queue-worker idiom is `Where("state = ?", "queued").ForUpdate(rio.SkipLocked).Li
 (`FOR UPDATE OF u`). MySQL renders the next stronger lock for the key
 strengths, SQLite elides every row lock, ClickHouse rejects them. `Raw`
 queries take the same four methods and options.
+
+`db.DryRun(ctx, fn)` executes real statements and always rolls back. The
+returned error preserves both the callback error and any rollback failure.
+Sequence advances and external side effects can survive. A panic or
+`runtime.Goexit` in a transaction callback also runs cleanup.
+
+`db.SamePool(other)` recognizes shared database handles and native pool
+pointers. `tx.SameTransaction(other)` includes savepoints of the same root.
+Both work across `At` and `WithoutStamps` views. `db.LookupHook[*MyHook]()`
+returns the first matching hook and a boolean.
 
 ### Models and relations
 

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"reflect"
 	"strconv"
 	"time"
 )
@@ -69,6 +70,32 @@ func (d *DB) Native() any { return d.native }
 // WithDriverHandle or NativeConfig.Handle, or nil when none was attached.
 func (d *DB) DriverHandle() any { return d.handle }
 
+// SamePool reports whether two handles share a Rio pool, a *sql.DB or the
+// same native pool pointer. At and WithoutStamps preserve pool identity.
+func (d *DB) SamePool(other *DB) bool {
+	if d == nil || other == nil {
+		return false
+	}
+	if d.g != nil && d.g == other.g || d.db != nil && d.db == other.db {
+		return true
+	}
+	v := reflect.ValueOf(d.native)
+	return v.Kind() == reflect.Pointer && !v.IsNil() && d.native == other.native
+}
+
+// LookupHook returns the first installed hook assignable to H, in registration order.
+func (d *DB) LookupHook[H QueryHook]() (H, bool) {
+	if d != nil {
+		for _, h := range d.cfg.hooks {
+			if hook, ok := h.(H); ok {
+				return hook, true
+			}
+		}
+	}
+	var zero H
+	return zero, false
+}
+
 // WithoutStamps returns a handle that generates no CreatedAt or UpdatedAt
 // value. Statements carrying the caller's row (Insert, InsertAll, full-column
 // Update, both Upsert branches) bind the struct's values as they are; the
@@ -104,7 +131,18 @@ func (d *DB) Tx(ctx context.Context, fn func(tx *Tx) error) error {
 
 // TxWith runs fn in a transaction with the given options (isolation level,
 // read-only).
-func (d *DB) TxWith(ctx context.Context, opts *sql.TxOptions, fn func(tx *Tx) error) (err error) {
+func (d *DB) TxWith(ctx context.Context, opts *sql.TxOptions, fn func(tx *Tx) error) error {
+	return d.runTx(ctx, opts, fn, false)
+}
+
+// DryRun executes fn in a transaction and rolls it back even on success.
+// It returns fn's error joined with any rollback failure. Nontransactional
+// effects, including sequence advances, can survive a rollback.
+func (d *DB) DryRun(ctx context.Context, fn func(tx *Tx) error) error {
+	return d.runTx(ctx, nil, fn, true)
+}
+
+func (d *DB) runTx(ctx context.Context, opts *sql.TxOptions, fn func(tx *Tx) error, rollbackOnly bool) (err error) {
 	if !d.g.d.caps().transactions {
 		return unsupportedf(
 			"rio: transactions are not supported on %s "+
@@ -113,15 +151,12 @@ func (d *DB) TxWith(ctx context.Context, opts *sql.TxOptions, fn func(tx *Tx) er
 			d.g.d.name(),
 		)
 	}
-	// Armed before BEGIN: a hook may panic with the transaction already open —
-	// roll back, then re-panic.
+	// A callback or hook can panic or call runtime.Goexit while the transaction is open.
 	var te txEngine
+	finished := false
 	defer func() {
-		if p := recover(); p != nil {
-			if te != nil {
-				_ = d.finishTx(ctx, te, errors.New("panic"))
-			}
-			panic(p)
+		if te != nil && !finished {
+			_ = d.finishTx(ctx, te, errors.New("transaction interrupted"))
 		}
 	}()
 	err = observe(ctx, d.cfg, d.g.d, "begin", "BEGIN", func(ctx context.Context) error {
@@ -137,13 +172,18 @@ func (d *DB) TxWith(ctx context.Context, opts *sql.TxOptions, fn func(tx *Tx) er
 	if se, ok := te.(*sqlTxEngine); ok {
 		rtx.tx = se.tx
 	}
-	if err = fn(rtx); err != nil {
+	if err = fn(rtx); err != nil || rollbackOnly {
+		finished = true
 		if rbErr := d.finishTx(ctx, te, err); rbErr != nil {
 			return errors.Join(err, rbErr)
 		}
 		return err
 	}
-	return observe(ctx, d.cfg, d.g.d, "commit", "COMMIT", func(ctx context.Context) error { return te.commit(ctx) })
+	return observe(ctx, d.cfg, d.g.d, "commit", "COMMIT", func(ctx context.Context) error {
+		err := te.commit(ctx)
+		finished = true
+		return err
+	})
 }
 
 func (d *DB) eng() engine    { return d.e }
@@ -157,6 +197,9 @@ func (d *DB) finishTx(ctx context.Context, te txEngine, cause error) error {
 		return te.rollback(ctx)
 	})
 	if err != nil && !errors.Is(err, sql.ErrTxDone) {
+		if cause == nil {
+			return fmt.Errorf("rio: dry run rollback failed: %w", err)
+		}
 		return fmt.Errorf("rio: rollback after %q failed: %w", cause, err)
 	}
 	return nil
@@ -186,6 +229,12 @@ func (t *Tx) NativeTx() any {
 	return nil
 }
 
+// SameTransaction reports whether both handles belong to the same root
+// transaction, including its savepoints and clock views.
+func (t *Tx) SameTransaction(other *Tx) bool {
+	return t != nil && other != nil && t.spSeq != nil && t.spSeq == other.spSeq
+}
+
 // WithoutStamps returns a view of this transaction that leaves CreatedAt and
 // UpdatedAt to the caller; see DB.WithoutStamps.
 func (t *Tx) WithoutStamps() *Tx {
@@ -211,29 +260,28 @@ func (t *Tx) Tx(ctx context.Context, fn func(tx *Tx) error) (err error) {
 	*t.spSeq++
 	name := "rio_sp_" + strconv.Itoa(*t.spSeq)
 
-	if err := t.spExec(ctx, "SAVEPOINT "+name); err != nil {
-		return err
-	}
-	// Cleanup is cancellation-decoupled: when fn fails because ctx died,
-	// ROLLBACK TO must still reach the database or the savepoint's writes commit.
 	cleanup := context.WithoutCancel(ctx)
-	inner := &Tx{tx: t.tx, e: t.e, g: t.g, cfg: t.cfg, spSeq: t.spSeq}
+	active := false
 	defer func() {
-		if p := recover(); p != nil {
+		if active {
 			_ = t.spRollback(cleanup, name)
-			panic(p)
 		}
 	}()
+	if err := t.spExec(ctx, "SAVEPOINT "+name, &active, true); err != nil {
+		return err
+	}
+	inner := &Tx{tx: t.tx, e: t.e, g: t.g, cfg: t.cfg, spSeq: t.spSeq}
 	if err = fn(inner); err != nil {
+		active = false
 		// An aborted transaction (PostgreSQL) accepts nothing but ROLLBACK TO,
 		// so roll back before releasing.
 		if rbErr := t.spRollback(cleanup, name); rbErr != nil {
 			return errors.Join(err, rbErr)
 		}
-		_ = t.spExec(cleanup, "RELEASE SAVEPOINT "+name) // failure is harmless
+		_ = t.spExec(cleanup, "RELEASE SAVEPOINT "+name, &active, false) // failure is harmless
 		return err
 	}
-	return t.spExec(cleanup, "RELEASE SAVEPOINT "+name)
+	return t.spExec(cleanup, "RELEASE SAVEPOINT "+name, &active, false)
 }
 
 func (t *Tx) eng() engine    { return t.e }
@@ -248,9 +296,12 @@ func (t *Tx) spRollback(ctx context.Context, name string) error {
 	})
 }
 
-func (t *Tx) spExec(ctx context.Context, stmt string) error {
+func (t *Tx) spExec(ctx context.Context, stmt string, active *bool, opening bool) error {
 	return observe(ctx, t.cfg, t.g.d, "savepoint", stmt, func(ctx context.Context) error {
 		_, err := t.e.exec(ctx, stmt, nil)
+		if err == nil {
+			*active = opening
+		}
 		return err
 	})
 }
@@ -288,11 +339,8 @@ func observeCleanup(
 ) (err error) {
 	attempted := false
 	defer func() {
-		if p := recover(); p != nil {
-			if !attempted {
-				_ = fn(context.WithoutCancel(ctx))
-			}
-			panic(p)
+		if !attempted {
+			_ = fn(context.WithoutCancel(ctx))
 		}
 	}()
 	return observe(ctx, cfg, d, op, sqlText, func(hookCtx context.Context) error {
