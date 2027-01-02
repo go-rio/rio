@@ -3,10 +3,10 @@ module github.com/go-rio/rio/bench
 go 1.27.0
 
 require (
-	github.com/go-rio/mysql v0.5.10
-	github.com/go-rio/postgres v0.8.12
-	github.com/go-rio/rio v0.21.0
-	github.com/go-rio/sqlite v0.7.0
+	github.com/go-rio/mysql v0.5.11
+	github.com/go-rio/postgres v0.9.0
+	github.com/go-rio/rio v0.22.0
+	github.com/go-rio/sqlite v0.7.1
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/jackc/pgx/v5 v5.14.0
 	github.com/libtnb/sqlite v1.3.0

@@ -115,6 +115,27 @@ func runSuite(t *testing.T, db *rio.DB, dialect string) {
 	validateQueryTemplates(t)
 	freshSchema(t, db, dialect)
 
+	if dialect != "mysql" {
+		err := db.DryRun(ctx, func(tx *rio.Tx) error {
+			u := &User{Email: "trial@example.com", Age: 30}
+			ok, err := rio.InsertIfAbsent(ctx, tx, u, rio.OnConflict("email"))
+			if err != nil || !ok || u.ID == 0 {
+				return fmt.Errorf("trial insert: %v %+v %v", ok, u, err)
+			}
+			other := &User{Email: u.Email}
+			if ok, err = rio.InsertIfAbsent(ctx, tx, other, rio.OnConflict("email")); err != nil || ok || other.ID != 0 {
+				return fmt.Errorf("trial conflict: %v %+v %v", ok, other, err)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if count, err := rio.From[User]().Count(ctx, db); err != nil || count != 0 {
+			t.Fatalf("after dry run: %d rows, %v", count, err)
+		}
+	}
+
 	// Insert with backfill.
 	u := &User{Email: "alice@example.com", Age: 30}
 	if err := rio.Insert(ctx, db, u); err != nil {

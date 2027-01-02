@@ -3,10 +3,10 @@ module github.com/go-rio/rio/integration
 go 1.27.0
 
 require (
-	github.com/go-rio/clickhouse v0.9.13
-	github.com/go-rio/postgres v0.8.12
-	github.com/go-rio/rio v0.21.0
-	github.com/go-rio/sqlite v0.7.0
+	github.com/go-rio/clickhouse v0.10.0
+	github.com/go-rio/postgres v0.9.0
+	github.com/go-rio/rio v0.22.0
+	github.com/go-rio/sqlite v0.7.1
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/jackc/pgx/v5 v5.14.0
 	modernc.org/sqlite v1.64.0
