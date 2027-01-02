@@ -504,6 +504,10 @@ func TestAllocDiagnostics(t *testing.T) {
 	}
 }
 
+// Race builds randomly discard pooled scanners. Average enough samples
+// to keep those misses below the next whole allocation per operation.
+const allocBudgetRuns = 2000
+
 // TestCRUDAllocBudget pins DESIGN.md's allocation contract as deltas over a
 // hand-written database/sql equivalent — absolute counts shift across Go releases.
 func TestCRUDAllocBudget(t *testing.T) {
@@ -526,8 +530,8 @@ func TestCRUDAllocBudget(t *testing.T) {
 		if !ok {
 			t.Fatalf("no measurement named %q", name)
 		}
-		rio := testing.AllocsPerRun(300, m.rio)
-		std := testing.AllocsPerRun(300, m.std)
+		rio := testing.AllocsPerRun(allocBudgetRuns, m.rio)
+		std := testing.AllocsPerRun(allocBudgetRuns, m.std)
 		if extra := rio - std; extra > budget {
 			t.Errorf("%s: %.0f allocs/op vs %.0f hand-written — %+.0f extra exceeds the %+.0f budget",
 				name, rio, std, extra, budget)
@@ -645,8 +649,8 @@ func TestNativeAllocBudget(t *testing.T) {
 	}
 
 	for name, l := range legs {
-		nat := testing.AllocsPerRun(300, l.native)
-		std := testing.AllocsPerRun(300, l.std)
+		nat := testing.AllocsPerRun(allocBudgetRuns, l.native)
+		std := testing.AllocsPerRun(allocBudgetRuns, l.std)
 		if nat > l.budget {
 			t.Errorf("%s: native %.0f allocs/op exceeds the pinned %.0f budget", name, nat, l.budget)
 		}
