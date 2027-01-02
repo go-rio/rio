@@ -8,7 +8,7 @@ require (
 	github.com/go-rio/rio v0.23.0
 	github.com/go-rio/sqlite v0.7.2
 	github.com/go-sql-driver/mysql v1.11.0
-	github.com/jackc/pgx/v5 v5.14.0
+	github.com/jackc/pgx/v5 v5.14.1
 	modernc.org/sqlite v1.64.0
 )
 
