@@ -52,7 +52,7 @@ func main() {
 
 ## Key Concepts
 
-- `DB.DryRun` runs the callback and rolls back. `DB.SamePool` and `Tx.SameTransaction` recognize handle views. `DB.LookupHook[H]()` finds an installed hook.
+- `DB.RollbackOnly` runs the callback and rolls back. `Tx.BelongsTo` and `Tx.SameTransaction` recognize handle views.
 - `InsertIfAbsent` reports whether an insert won on PostgreSQL or SQLite. `Raw` also accepts complete DML with `RETURNING`.
 
 - **Query values**: `rio.From[T]()` starts an immutable builder; every builder method returns a derived value, so a query can be a package variable reused concurrently. `Validate` checks it without a database; `Must` panics on error and enables a per-handle render cache.

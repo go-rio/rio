@@ -1071,7 +1071,7 @@ func TestTransactionGoexit(t *testing.T) {
 				ctx := t.Context()
 				run := db.Tx
 				if stage == "dry run" {
-					run = db.DryRun
+					run = db.RollbackOnly
 				}
 				_ = run(ctx, func(tx *Tx) error {
 					switch stage {
@@ -1098,7 +1098,7 @@ func TestTransactionGoexit(t *testing.T) {
 	}
 }
 
-func TestDryRunRollback(t *testing.T) {
+func TestRollbackOnly(t *testing.T) {
 	work, rollback := errors.New("work"), errors.New("rollback")
 	for _, tc := range []struct {
 		name               string
@@ -1112,7 +1112,7 @@ func TestDryRunRollback(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeNative()
 			f.rollbackErr = tc.rollbackErr
-			err := f.open().DryRun(t.Context(), func(*Tx) error { return tc.fnErr })
+			err := f.open().RollbackOnly(t.Context(), func(*Tx) error { return tc.fnErr })
 			if errors.Is(err, work) != (tc.fnErr != nil) || errors.Is(err, rollback) != (tc.rollbackErr != nil) ||
 				(err == nil) != (tc.fnErr == nil && tc.rollbackErr == nil) {
 				t.Fatalf("dry run: %v", err)
@@ -1124,41 +1124,25 @@ func TestDryRunRollback(t *testing.T) {
 	}
 }
 
-func TestHandleIdentityAndHookLookup(t *testing.T) {
-	h := new(afterHook)
-	db := newFakeNative().openWith(Postgres, WithQueryHook(h), WithQueryHook(new(afterHook)))
-	view := db.WithoutStamps().At(testNow)
-	if !view.SamePool(db) || db.SamePool(newFakeNative().open()) || db.SamePool(nil) {
-		t.Fatal("pool identity")
-	}
-	if got, ok := view.LookupHook[*afterHook](); !ok || got != h {
-		t.Fatal("first hook not found")
-	}
-	if _, ok := view.LookupHook[beforeHook](); ok {
-		t.Fatal("unexpected hook")
-	}
-	if err := db.Tx(t.Context(), func(tx *Tx) error {
+func TestTransactionIdentity(t *testing.T) {
+	db := newFakeDB().open()
+	separate := New(db.Unwrap(), Postgres)
+	if err := db.At(testNow).Tx(t.Context(), func(tx *Tx) error {
 		return tx.Tx(t.Context(), func(sp *Tx) error {
+			if !sp.BelongsTo(db.WithoutStamps()) || sp.BelongsTo(separate) || sp.BelongsTo(nil) {
+				return errors.New("savepoint owner")
+			}
 			if !tx.SameTransaction(sp.WithoutStamps().At(testNow)) || sp.SameTransaction(nil) {
 				return errors.New("transaction identity")
 			}
 			return db.Tx(t.Context(), func(other *Tx) error {
-				if other.SameTransaction(sp) {
-					return errors.New("distinct transactions matched")
+				if !other.BelongsTo(db) || other.SameTransaction(sp) {
+					return errors.New("distinct transactions on one handle")
 				}
 				return nil
 			})
 		})
 	}); err != nil {
 		t.Fatal(err)
-	}
-	pool := newFakeNative()
-	open := func(handle any) *DB { return NewNative(NativeConfig{DB: pool, Handle: handle}, Postgres) }
-	if !open(pool).SamePool(open(pool)) || open([]int{1}).SamePool(open([]int{1})) {
-		t.Fatal("native pool identity")
-	}
-	a := newFakeDB().open()
-	if !a.SamePool(New(a.Unwrap(), Postgres)) {
-		t.Fatal("shared sql.DB")
 	}
 }

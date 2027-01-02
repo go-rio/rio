@@ -10,19 +10,18 @@ import (
 	"slices"
 )
 
-// RawQuery is a hand-written SELECT head plus the clauses rio appends (WHERE,
-// GROUP BY, HAVING, ORDER BY, bound LIMIT/OFFSET, keyset cursors): an
-// immutable value that scans into any shape under Query's argument rules.
+// RawQuery is an immutable row-returning SQL statement with Query's
+// argument rules. SELECT heads can be extended with builder clauses.
 type RawQuery[T any] struct {
 	s     queryState
 	cache *queryCache
 }
 
-// Raw starts a query from a SELECT head written up to its FROM and JOIN
-// clauses; with args the head's placeholders bind inline, without them they
-// defer to the terminal call. Struct targets scan by column name and must
-// cover every result column. The SQL is verbatim; never build it from
-// untrusted input.
+// Raw accepts a SELECT head through its FROM and JOIN clauses or a complete
+// DML statement with RETURNING. For DML, use All, First, Sole or Value
+// directly. A scan error does not roll back a write. With args, placeholders
+// bind inline. Otherwise they defer to the terminal call. Struct targets
+// scan by column name. Never build SQL from untrusted input.
 func Raw[T any](sqlText string, args ...any) RawQuery[T] {
 	var q RawQuery[T]
 	q.s.head = cond{expr: sqlText, args: copyArgs(args)}

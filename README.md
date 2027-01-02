@@ -110,7 +110,7 @@ table, and what rio deliberately leaves out.
 | Batch and set writes | `InsertAll`, `UpsertAll`, `UpdateAll`, `UpdateAllReturning`, `DeleteAll`, `DeleteAllReturning`, `ForceDeleteAll`, `RestoreAll` |
 | Relations | `With`, `WithCount`, `WhereHas`, `WhereHasNot`, `Attach`, `Detach`, `SyncRelation`, `ClearRelation` |
 | Validation and reuse | `Query.Validate`, `Query.Must`, `WithStmtCache`, `WithoutStmtCache` |
-| Handles and options | `DB.DryRun`, `DB.SamePool`, `Tx.SameTransaction`, `DB.LookupHook`, `New`, `NewNative`, `DB.Tx`, `DB.TxWith`, `Tx.Tx`, `DB.At`, `DB.WithoutStamps`, `WithQueryHook`, `WithoutArgs`, `WithClock`, `WithErrorTranslator`, `WithTableNamer`, `WithDriverHandle`, `DB.DescribeModel`, `DB.Dialect`, `WriteColumns` |
+| Handles and options | `DB.RollbackOnly`, `Tx.BelongsTo`, `Tx.SameTransaction`, `New`, `NewNative`, `DB.Tx`, `DB.TxWith`, `Tx.Tx`, `DB.At`, `DB.WithoutStamps`, `WithQueryHook`, `WithoutArgs`, `WithClock`, `WithErrorTranslator`, `WithTableNamer`, `WithDriverHandle`, `DB.DescribeModel`, `DB.Dialect`, `WriteColumns` |
 
 ### Queries
 
@@ -188,9 +188,10 @@ binds its own page values, including zero.
 ### Conflict-safe inserts
 
 On PostgreSQL and SQLite, `inserted, err := rio.InsertIfAbsent(ctx, db, &row, rio.OnConflict("email"))`
-returns false and nil on conflict, even with a caller-supplied primary key.
+returns false and nil on a conflict with the named key, even with a caller-supplied primary key.
+Omit the target to ignore any unique conflict. Other database errors propagate.
 `OnConflictWhere` selects a partial index. Generated fields are backfilled on
-insert. Conflict updates are rejected. MySQL and ClickHouse return an error
+insert. Rio may still stamp the input on a skipped insert. Conflict updates are rejected before execution. MySQL and ClickHouse return an error
 matching `errors.ErrUnsupported`.
 
 ### Raw queries
@@ -337,15 +338,17 @@ queue-worker idiom is `Where("state = ?", "queued").ForUpdate(rio.SkipLocked).Li
 strengths, SQLite elides every row lock, ClickHouse rejects them. `Raw`
 queries take the same four methods and options.
 
-`db.DryRun(ctx, fn)` executes real statements and always rolls back. The
+`db.RollbackOnly(ctx, fn)` executes real statements and always rolls back. The
 returned error preserves both the callback error and any rollback failure.
 Sequence advances and external side effects can survive. A panic or
 `runtime.Goexit` in a transaction callback also runs cleanup.
 
-`db.SamePool(other)` recognizes shared database handles and native pool
-pointers. `tx.SameTransaction(other)` includes savepoints of the same root.
-Both work across `At` and `WithoutStamps` views. `db.LookupHook[*MyHook]()`
-returns the first matching hook and a boolean.
+`tx.BelongsTo(db)` checks the originating Rio handle. Clock and stamp views
+of the same handle match. A separately opened handle does not match, even
+when it wraps the same pool. `tx.SameTransaction(otherTx)` includes savepoints
+of the same root. Both methods describe identity, not whether a transaction
+is still open. Applications that need an installed hook should keep their
+own reference when calling `WithQueryHook`.
 
 ### Models and relations
 

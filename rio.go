@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"reflect"
 	"strconv"
 	"time"
 )
@@ -14,7 +13,7 @@ import (
 type Queryer interface {
 	// Tx runs fn inside a transaction (on *DB) or a savepoint (on *Tx),
 	// committing when fn returns nil and rolling back when it returns an
-	// error or panics.
+	// error, panics or exits via runtime.Goexit.
 	Tx(ctx context.Context, fn func(tx *Tx) error) error
 
 	eng() engine
@@ -70,32 +69,6 @@ func (d *DB) Native() any { return d.native }
 // WithDriverHandle or NativeConfig.Handle, or nil when none was attached.
 func (d *DB) DriverHandle() any { return d.handle }
 
-// SamePool reports whether two handles share a Rio pool, a *sql.DB or the
-// same native pool pointer. At and WithoutStamps preserve pool identity.
-func (d *DB) SamePool(other *DB) bool {
-	if d == nil || other == nil {
-		return false
-	}
-	if d.g != nil && d.g == other.g || d.db != nil && d.db == other.db {
-		return true
-	}
-	v := reflect.ValueOf(d.native)
-	return v.Kind() == reflect.Pointer && !v.IsNil() && d.native == other.native
-}
-
-// LookupHook returns the first installed hook assignable to H, in registration order.
-func (d *DB) LookupHook[H QueryHook]() (H, bool) {
-	if d != nil {
-		for _, h := range d.cfg.hooks {
-			if hook, ok := h.(H); ok {
-				return hook, true
-			}
-		}
-	}
-	var zero H
-	return zero, false
-}
-
 // WithoutStamps returns a handle that generates no CreatedAt or UpdatedAt
 // value. Statements carrying the caller's row (Insert, InsertAll, full-column
 // Update, both Upsert branches) bind the struct's values as they are; the
@@ -135,10 +108,10 @@ func (d *DB) TxWith(ctx context.Context, opts *sql.TxOptions, fn func(tx *Tx) er
 	return d.runTx(ctx, opts, fn, false)
 }
 
-// DryRun executes fn in a transaction and rolls it back even on success.
+// RollbackOnly executes fn in a transaction and rolls it back even on success.
 // It returns fn's error joined with any rollback failure. Nontransactional
 // effects, including sequence advances, can survive a rollback.
-func (d *DB) DryRun(ctx context.Context, fn func(tx *Tx) error) error {
+func (d *DB) RollbackOnly(ctx context.Context, fn func(tx *Tx) error) error {
 	return d.runTx(ctx, nil, fn, true)
 }
 
@@ -198,7 +171,7 @@ func (d *DB) finishTx(ctx context.Context, te txEngine, cause error) error {
 	})
 	if err != nil && !errors.Is(err, sql.ErrTxDone) {
 		if cause == nil {
-			return fmt.Errorf("rio: dry run rollback failed: %w", err)
+			return fmt.Errorf("rio: rollback failed: %w", err)
 		}
 		return fmt.Errorf("rio: rollback after %q failed: %w", cause, err)
 	}
@@ -227,6 +200,13 @@ func (t *Tx) NativeTx() any {
 		return ne.nt
 	}
 	return nil
+}
+
+// BelongsTo reports whether db or one of its At or WithoutStamps views
+// started this transaction. Independently constructed handles are distinct,
+// even when they share an underlying connection pool.
+func (t *Tx) BelongsTo(db *DB) bool {
+	return t != nil && db != nil && t.g != nil && t.g == db.g
 }
 
 // SameTransaction reports whether both handles belong to the same root

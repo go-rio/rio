@@ -116,7 +116,7 @@ func runSuite(t *testing.T, db *rio.DB, dialect string) {
 	freshSchema(t, db, dialect)
 
 	if dialect != "mysql" {
-		err := db.DryRun(ctx, func(tx *rio.Tx) error {
+		err := db.RollbackOnly(ctx, func(tx *rio.Tx) error {
 			u := &User{Email: "trial@example.com", Age: 30}
 			ok, err := rio.InsertIfAbsent(ctx, tx, u, rio.OnConflict("email"))
 			if err != nil || !ok || u.ID == 0 {

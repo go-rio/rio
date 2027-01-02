@@ -209,10 +209,11 @@ func Upsert[T any](ctx context.Context, db Queryer, row *T, opts ...UpsertOption
 	return upsert(ctx, db, row, nil, opts)
 }
 
-// InsertIfAbsent inserts row and reports whether it was inserted. A conflict
-// leaves the existing row untouched and returns false, nil. OnConflict and
-// OnConflictWhere select the unique index. Update options are rejected.
-// Only PostgreSQL and SQLite distinguish the two outcomes reliably.
+// InsertIfAbsent reports whether row was inserted. A conflict covered by
+// OnConflict and optional OnConflictWhere returns false, nil. With no target,
+// any unique conflict is ignored. Generated columns are backfilled only on
+// insert. The input can be stamped even on conflict. Update options are
+// rejected before execution. Only PostgreSQL and SQLite support this operation.
 func InsertIfAbsent[T any](ctx context.Context, db Queryer, row *T, opts ...UpsertOption) (bool, error) {
 	var inserted bool
 	err := upsert(ctx, db, row, &inserted, opts)
@@ -267,9 +268,9 @@ func upsert[T any](ctx context.Context, db Queryer, row *T, inserted *bool, opts
 	if len(cols) == 0 {
 		// SQLite cannot attach a conflict clause to DEFAULT VALUES.
 		return fmt.Errorf(
-			"rio: Upsert on %s with every column defaulted (all omitzero columns zero); "+
+			"rio: %s on %s with every column defaulted (all omitzero columns zero); "+
 				"set a column or use Insert",
-			p.structName,
+			op, p.structName,
 		)
 	}
 

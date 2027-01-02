@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.23.0] - 2027-01-02
+
+### Changed
+
+- `Tx.BelongsTo(db)` checks the originating handle and its views. This replaces `DB.SamePool`, which could not identify pools across independent wrappers. `Tx.SameTransaction` still identifies a root and its savepoints.
+- Renamed `DB.DryRun` to `DB.RollbackOnly` to make real execution and rollback explicit.
+- Removed `DB.LookupHook`. Retain the hook at registration.
+- Clarified generated fields and conflict outcomes for `InsertIfAbsent` and complete DML statements with `Raw`.
+
 ## [0.22.0] - 2027-01-02
 
 ### Added
@@ -295,7 +304,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Initial release.
 
-[Unreleased]: https://github.com/go-rio/rio/compare/v0.22.0...HEAD
+[Unreleased]: https://github.com/go-rio/rio/compare/v0.23.0...HEAD
+[0.23.0]: https://github.com/go-rio/rio/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/go-rio/rio/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/go-rio/rio/compare/v0.20.2...v0.21.0
 [0.20.2]: https://github.com/go-rio/rio/compare/v0.20.1...v0.20.2

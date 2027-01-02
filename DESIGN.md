@@ -204,7 +204,9 @@ relations across composite keys are unsupported.
 
 | Operation | Behavior |
 |---|---|
-| `DB.DryRun` | Always rolls back, preserving both callback and rollback errors |
+| `Tx.BelongsTo` | Matches the originating handle and its views, independently of physical pool reuse |
+| `Tx.SameTransaction` | Matches the same root transaction, including its savepoints and views |
+| `DB.RollbackOnly` | Executes real SQL and rolls back, preserving both callback and rollback errors |
 | `InsertIfAbsent` | Reports insert vs conflict without a second query on PostgreSQL and SQLite |
 | `First/Find/Sole` miss | `rio.ErrNotFound`, which wraps `sql.ErrNoRows` — both `errors.Is` checks work; never logged |
 | `All` miss | empty slice, `nil` error |
