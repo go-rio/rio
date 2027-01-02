@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql/driver"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -497,8 +498,91 @@ func BenchmarkQueryDeferredTemplate(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		if len(sqlText) == 0 || len(args) != 2 {
+		if len(sqlText) == 0 || len(args) != 3 || args[2] != 10 {
 			b.Fatalf("invalid render: %q %#v", sqlText, args)
 		}
 	}
+}
+
+func TestMustSharesPaginationShapes(t *testing.T) {
+	for _, d := range []Dialect{Postgres, MySQL, SQLite, ClickHouse} {
+		t.Run(d.name(), func(t *testing.T) {
+			f := newFakeNative()
+			db := f.open(d)
+			base := From[Org]().Where("id > ?").Must()
+			for pass := range 2 {
+				for shape := range 4 {
+					q := base
+					want := []any{int64(pass + 1)}
+					if shape&1 != 0 {
+						q = q.Limit(pass * 10)
+						want = append(want, pass*10)
+					}
+					if shape&2 != 0 {
+						q = q.Offset(pass + 4)
+						want = append(want, pass+4)
+					}
+					f.queueRows(orgCols)
+					if _, err := q.All(t.Context(), db, want[0]); err != nil {
+						t.Fatal(err)
+					}
+					got := f.log[len(f.log)-1].args
+					if !slices.Equal(got, want) {
+						t.Fatalf("page %d, shape %d got %v want %v", pass, shape, got, want)
+					}
+				}
+			}
+			n := 0
+			base.cache.entries.Range(func(_, _ any) bool { n++; return true })
+			if n != 4 {
+				t.Fatalf("got %d page shapes", n)
+			}
+			if _, err := base.Offset(-1).All(t.Context(), db, 1); err == nil {
+				t.Fatal("cached negative offset")
+			}
+			if _, err := base.Limit(-1).All(t.Context(), db, 1); err == nil {
+				t.Fatal("cached negative limit")
+			}
+		})
+	}
+}
+
+func TestCachedExistsPages(t *testing.T) {
+	f := newFakeNative()
+	db := f.open()
+	q := From[Org]().Must()
+	raw := Raw[int]("SELECT id FROM orgs").Must()
+	for _, n := range []int{0, 10, 0} {
+		if _, err := q.Limit(n).Offset(n).Exists(t.Context(), db); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.log[len(f.log)-1].args; !slices.Equal(got, []any{min(1, n), n}) {
+			t.Fatalf("entity: %v", got)
+		}
+		if _, err := raw.Limit(n).Offset(n).Exists(t.Context(), db); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.log[len(f.log)-1].args; !slices.Equal(got, []any{n, n, 1}) {
+			t.Fatalf("raw: %v", got)
+		}
+	}
+	if _, err := raw.Limit(-1).Offset(0).Exists(t.Context(), db); err == nil {
+		t.Fatal("cached negative raw limit")
+	}
+}
+
+func TestConcurrentTemplatePages(t *testing.T) {
+	db := newFakeNative().open()
+	q := Raw[int]("SELECT id FROM t WHERE owner = ?").OrderBy("id").Must()
+	var wg sync.WaitGroup
+	for i := range 32 {
+		wg.Go(func() {
+			page := q.Offset(i).Limit(i + 1)
+			_, args, err := page.render(db.g, nil, queryCacheAll, selectRows, []any{i * 10})
+			if err != nil || !slices.Equal(args, []any{i * 10, i + 1, i}) {
+				t.Errorf("page %d: %v %v", i, args, err)
+			}
+		})
+	}
+	wg.Wait()
 }

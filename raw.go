@@ -124,14 +124,12 @@ func (q RawQuery[T]) withLock(mode lockMode, opts []LockOption) RawQuery[T] {
 
 // Limit caps the result; the value binds as a parameter.
 func (q RawQuery[T]) Limit(n int) RawQuery[T] {
-	q.cache = nil
 	q.s.limit, q.s.limitSet = n, true
 	return q
 }
 
 // Offset skips n rows; the value binds as a parameter.
 func (q RawQuery[T]) Offset(n int) RawQuery[T] {
-	q.cache = nil
 	q.s.offset, q.s.offsetSet = n, true
 	return q
 }
@@ -402,7 +400,7 @@ func (q RawQuery[T]) render(
 	execArgs []any,
 ) (string, []any, error) {
 	key := queryCacheKey{grammar: g.weakSelf, op: op}
-	entry, bound, ok, err := q.cache.load(key, g.d, execArgs)
+	entry, bound, ok, err := q.cache.load(key, g.d, &q.s, execArgs)
 	if err != nil {
 		return "", nil, err
 	}

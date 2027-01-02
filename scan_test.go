@@ -261,3 +261,14 @@ func TestFindReportsRowsCloseError(t *testing.T) {
 		t.Fatalf("Find must surface the rows.Close error, got: %v", err)
 	}
 }
+
+func TestBoundedScanCapacity(t *testing.T) {
+	db := (&loopNative{cols: orgCols, rows: [][]any{{int64(1), "name"}}}).open(Postgres)
+	q := Raw[Org]("SELECT id, name FROM orgs")
+	for _, limit := range []int{1, 2} {
+		rows, err := q.scan(t.Context(), db, queryCacheFirst, nil, limit)
+		if err != nil || len(rows) != 1 || cap(rows) != limit {
+			t.Fatalf("limit %d, len %d cap %d: %v", limit, len(rows), cap(rows), err)
+		}
+	}
+}

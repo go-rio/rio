@@ -50,7 +50,7 @@ func aggregate[T, V any](q Query[T], ctx context.Context, db Queryer, fn, column
 	}
 	g := db.gram()
 	key := queryCacheKey{grammar: g.weakSelf, op: queryCacheAggregate, column: fn + ":" + column}
-	entry, outArgs, cached, err := q.cache.load(key, g.d, args)
+	entry, outArgs, cached, err := q.cache.load(key, g.d, &q.s, args)
 	if err != nil {
 		return zero, err
 	}

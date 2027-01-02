@@ -1079,6 +1079,13 @@ func finishRows(rows rows, finish func(error, int64), err error, returned int64)
 	return err
 }
 
+func scanCapacity(maxRows, hint int) int {
+	if maxRows > 0 {
+		return maxRows
+	}
+	return max(hint, defaultScanCap)
+}
+
 func scanAllN[T any](rows rows, p *plan, byName bool, maxRows int) (out []T, err error) {
 	return scanAllCap[T](rows, p, byName, maxRows, maxRows)
 }
@@ -1096,7 +1103,7 @@ func scanAllCap[T any](rows rows, p *plan, byName bool, maxRows, capacity int) (
 	}
 	rs := newRowScanner(fields, nil)
 	defer rs.release()
-	out = make([]T, 0, max(capacity, defaultScanCap))
+	out = make([]T, 0, scanCapacity(maxRows, capacity))
 	for (maxRows <= 0 || len(out) < maxRows) && rows.Next() {
 		out = append(out, *new(T))
 		if err := rs.scan(rows, unsafe.Pointer(&out[len(out)-1])); err != nil {
@@ -1126,7 +1133,7 @@ func scanScalarsCap[T any](rows rows, maxRows, capacity int) (out []T, err error
 	}
 	box.cell = colScanner{f: f}
 	box.dest[0] = &box.cell
-	out = make([]T, 0, max(capacity, defaultScanCap))
+	out = make([]T, 0, scanCapacity(maxRows, capacity))
 	for (maxRows <= 0 || len(out) < maxRows) && rows.Next() {
 		out = append(out, *new(T))
 		box.cell.base = unsafe.Pointer(&out[len(out)-1])

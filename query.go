@@ -257,14 +257,12 @@ func (q Query[T]) Join(clause string) Query[T] {
 
 // Limit caps the result; the value binds as a parameter.
 func (q Query[T]) Limit(n int) Query[T] {
-	q.cache = nil
 	q.s.limit, q.s.limitSet = n, true
 	return q
 }
 
 // Offset skips n rows.
 func (q Query[T]) Offset(n int) Query[T] {
-	q.cache = nil
 	q.s.offset, q.s.offsetSet = n, true
 	return q
 }
@@ -674,7 +672,7 @@ func (q Query[T]) Pluck[V any](ctx context.Context, db Queryer, column string, a
 	}
 	g := db.gram()
 	key := queryCacheKey{grammar: g.weakSelf, op: queryCachePluck, column: column}
-	entry, outArgs, cached, err := q.cache.load(key, g.d, args)
+	entry, outArgs, cached, err := q.cache.load(key, g.d, &q.s, args)
 	if err != nil {
 		return nil, err
 	}

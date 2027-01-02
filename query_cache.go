@@ -26,9 +26,10 @@ const (
 // queryCacheKey identifies one rendered shape. The grammar is held weakly so
 // a package-level Must query never pins a closed handle's grammar.
 type queryCacheKey struct {
-	grammar weak.Pointer[grammar]
-	op      queryCacheOp
-	column  string
+	grammar             weak.Pointer[grammar]
+	op                  queryCacheOp
+	limitSet, offsetSet bool
+	column              string
 }
 
 // queryCache memoizes a Must query's rendered SQL per executing grammar and
@@ -37,16 +38,17 @@ type queryCache struct {
 	entries sync.Map
 }
 
-func (c *queryCache) load(key queryCacheKey, d Dialect, execArgs []any) (*cachedQuery, []any, bool, error) {
-	if c == nil || hasExpandableExecArg(execArgs) {
+func (c *queryCache) load(key queryCacheKey, d Dialect, s *queryState, execArgs []any) (*cachedQuery, []any, bool, error) {
+	if c == nil || hasExpandableExecArg(execArgs) || s.limit < 0 || s.offset < 0 {
 		return nil, nil, false, nil
 	}
+	key.limitSet, key.offsetSet = s.limitSet, s.offsetSet
 	v, ok := c.entries.Load(key)
 	if !ok {
 		return nil, nil, false, nil
 	}
 	entry := v.(*cachedQuery)
-	args, err := entry.bind(d, execArgs)
+	args, err := entry.bind(d, key.op, s, execArgs)
 	return entry, args, true, err
 }
 
@@ -67,6 +69,7 @@ func (c *queryCache) store(
 	if !ok {
 		return sqlText, args, nil
 	}
+	key.limitSet, key.offsetSet = original.limitSet, original.offsetSet
 	actual, loaded := c.entries.LoadOrStore(key, entry)
 	if !loaded {
 		// The first store arms a cleanup that drops the entry when the grammar
@@ -80,7 +83,7 @@ func (c *queryCache) store(
 		return sqlText, args, nil
 	}
 	winner := actual.(*cachedQuery)
-	bound, err := winner.bind(d, execArgs)
+	bound, err := winner.bind(d, key.op, original, execArgs)
 	return winner.sql, bound, err
 }
 
@@ -198,7 +201,7 @@ func newCachedQuery(
 	if execIndex != len(execArgs) {
 		return nil, false
 	}
-	// LIMIT and OFFSET bind last, as ints fixed by the query value.
+	// Only integer pagination arguments may follow the deferred slots.
 	for ; argIndex < len(args); argIndex++ {
 		if _, ok := args[argIndex].(int); !ok {
 			return nil, false
@@ -232,7 +235,7 @@ func newCachedQuery(
 	return entry, true
 }
 
-func (c *cachedQuery) bind(d Dialect, execArgs []any) ([]any, error) {
+func (c *cachedQuery) bind(d Dialect, op queryCacheOp, s *queryState, execArgs []any) ([]any, error) {
 	if len(execArgs) != c.execCount {
 		if len(execArgs) < c.execCount {
 			for _, deferred := range c.missing {
@@ -252,7 +255,24 @@ func (c *cachedQuery) bind(d Dialect, execArgs []any) ([]any, error) {
 	if c.hasIdentityArgs {
 		return normalizeArgs(d, execArgs)
 	}
-	if len(execArgs) == 0 {
+	// Raw.Exists wraps the paged query in a second, fixed LIMIT.
+	end := len(c.args)
+	limit := s.limit
+	if op == queryCacheExists {
+		if c.plan == nil {
+			end--
+		} else {
+			limit = min(limit, 1)
+		}
+	}
+	offsetPos := end - 1
+	if s.offsetSet {
+		end--
+	}
+	limitPos := end - 1
+	changeLimit := s.limitSet && c.args[limitPos] != limit
+	changeOffset := s.offsetSet && c.args[offsetPos] != s.offset
+	if len(execArgs) == 0 && !changeLimit && !changeOffset {
 		return c.args, nil
 	}
 	normalized, err := normalizeArgs(d, execArgs)
@@ -260,6 +280,12 @@ func (c *cachedQuery) bind(d Dialect, execArgs []any) ([]any, error) {
 		return nil, err
 	}
 	out := append([]any(nil), c.args...)
+	if changeLimit {
+		out[limitPos] = limit
+	}
+	if changeOffset {
+		out[offsetPos] = s.offset
+	}
 	for i, pos := range c.execPos {
 		out[pos] = normalized[i]
 	}
@@ -283,7 +309,7 @@ func prepareCachedSelect[T any](
 	shape selectShape,
 	execArgs []any,
 ) (*plan, queryState, string, []any, error) {
-	entry, args, ok, err := cache.load(key, g.d, execArgs)
+	entry, args, ok, err := cache.load(key, g.d, original, execArgs)
 	if err != nil {
 		return nil, queryState{}, "", nil, err
 	}
